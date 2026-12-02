@@ -4,9 +4,9 @@ from logging.config import fileConfig
 
 from alembic import context
 from database.session import engine
-
+from backend.app.models import Booking, User, Branch
 from backend.app.database.base import Base
-from backend.app.models import Booking
+
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

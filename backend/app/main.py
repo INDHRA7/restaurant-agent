@@ -1,9 +1,10 @@
 from fastapi import FastAPI
-
+from backend.app.api.v1.routes.auth import router as auth_router
 from backend.app.api.v1.routes.booking import router as booking_router
 
 app = FastAPI()
 app.include_router(booking_router , prefix = "/api/v1")
+app.include_router(auth_router, prefix="/api/v1")
 
 @app.get("/")
 def book():
