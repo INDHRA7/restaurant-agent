@@ -15,7 +15,7 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: Session = Depends(get_db)
 ):
-    token = credentials.credentials
+    token = credentials.credentials 
 
     try:
         payload = verify_access_token(token)

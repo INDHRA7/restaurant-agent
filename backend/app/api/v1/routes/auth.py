@@ -11,7 +11,7 @@ from backend.app.schemas.auth import RegisterRequest, LoginRequest
 from backend.app.core.security import hash_password, verify_password
 from backend.app.core.jwt import create_access_token
 from backend.app.core.authorization import require_roles
-
+from backend.app.core.authorization import check_branch_access
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -120,4 +120,19 @@ def manager_check(
         "message": "Manager access granted",
         "user": current_user.full_name,
         "role": current_user.role
+    }
+
+@router.get("/branch-check/{branch_id}")
+def branch_check(
+    branch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    check_branch_access(current_user, branch_id, db)
+
+    return {
+        "message": "Branch access granted",
+        "user": current_user.full_name,
+        "role": current_user.role,
+        "branch_id": branch_id
     }
