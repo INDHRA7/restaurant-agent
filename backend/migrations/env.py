@@ -1,11 +1,10 @@
 from logging.config import fileConfig
-
-
-
+from backend.app.models.food import Food
 from alembic import context
 from database.session import engine
 from backend.app.models import Booking, User, Branch
 from backend.app.database.base import Base
+from backend.app.models.branch_food import BranchFood
 
 
 # this is the Alembic Config object, which provides

@@ -1,7 +1,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Integer, Float, Boolean, DateTime, ForeignKey
+from sqlalchemy import Boolean, String, DateTime
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.database.base import Base
@@ -11,12 +11,6 @@ class Food(Base):
     __tablename__ = "foods"
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
-
-    branch_id: Mapped[int] = mapped_column(
-        ForeignKey("branches.id"),
-        nullable=False,
-        index=True
-    )
 
     food_name: Mapped[str] = mapped_column(
         String(100),
@@ -28,23 +22,12 @@ class Food(Base):
         nullable=True
     )
 
-    price: Mapped[float] = mapped_column(
-        Float,
-        nullable=False
-    )
-
     category: Mapped[str] = mapped_column(
         String(50),
         nullable=False
     )
 
-    stock_quantity: Mapped[int] = mapped_column(
-        Integer,
-        default=0,
-        nullable=False
-    )
-
-    is_available: Mapped[bool] = mapped_column(
+    is_active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
         nullable=False
