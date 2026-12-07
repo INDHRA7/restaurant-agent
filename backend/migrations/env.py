@@ -7,6 +7,8 @@ from backend.app.database.base import Base
 from backend.app.models.branch_food import BranchFood
 from backend.app.models.restaurant_table import RestaurantTable
 from backend.app.models.table_duration_rate import TableDurationRate
+from backend.app.models.order import Order
+from backend.app.models.order_item import OrderItem
 
 
 # this is the Alembic Config object, which provides

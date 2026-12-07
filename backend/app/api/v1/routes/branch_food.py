@@ -2,10 +2,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+
 from database.session import get_db
+
 from backend.app.models.branch_food import BranchFood
 from backend.app.models.food import Food
 from backend.app.models.user import User
+
 from backend.app.schemas.branch_food import (
     BranchFoodCreate,
     BranchFoodUpdate,
@@ -13,10 +16,12 @@ from backend.app.schemas.branch_food import (
     BranchFoodDetailResponse,
     CustomerMenuResponse
 )
+
 from backend.app.core.authorization import (
     require_roles,
     check_branch_access
 )
+
 
 router = APIRouter(
     prefix="/branch-foods",
@@ -36,7 +41,11 @@ def assign_food_to_branch(
         require_roles("OWNER", "MANAGER")
     )
 ):
-    check_branch_access(current_user, food_data.branch_id, db)
+    check_branch_access(
+        current_user,
+        food_data.branch_id,
+        db
+    )
 
     food = db.query(Food).filter(
         Food.id == food_data.food_id
@@ -65,23 +74,25 @@ def assign_food_to_branch(
             detail="Food already assigned to this branch"
         )
 
-    new_mapping = BranchFood(**food_data.model_dump())
+    new_mapping = BranchFood(
+        **food_data.model_dump()
+    )
 
-    
     db.add(new_mapping)
 
     try:
         db.commit()
         db.refresh(new_mapping)
+
     except IntegrityError:
         db.rollback()
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="Food already assigned to this branch"
-    )
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Food already assigned to this branch"
+        )
 
     return new_mapping
-
 
 
 @router.get(
@@ -95,12 +106,21 @@ def get_branch_foods(
         require_roles("OWNER", "MANAGER")
     )
 ):
-    check_branch_access(current_user, branch_id, db)
+    check_branch_access(
+        current_user,
+        branch_id,
+        db
+    )
 
     foods = (
         db.query(BranchFood, Food)
-        .join(Food, BranchFood.food_id == Food.id)
-        .filter(BranchFood.branch_id == branch_id)
+        .join(
+            Food,
+            BranchFood.food_id == Food.id
+        )
+        .filter(
+            BranchFood.branch_id == branch_id
+        )
         .all()
     )
 
@@ -149,13 +169,24 @@ def update_branch_food(
         db
     )
 
-    update_data = food_data.model_dump(exclude_unset=True)
+    update_data = food_data.model_dump(
+        exclude_unset=True
+    )
 
     for key, value in update_data.items():
         setattr(branch_food, key, value)
 
-    db.commit()
-    db.refresh(branch_food)
+    try:
+        db.commit()
+        db.refresh(branch_food)
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid branch food update"
+        )
 
     return branch_food
 
@@ -192,6 +223,7 @@ def remove_food_from_branch(
 
     return None
 
+
 @router.get(
     "/customer-menu/{branch_id}",
     response_model=list[CustomerMenuResponse]
@@ -202,7 +234,10 @@ def get_customer_menu(
 ):
     foods = (
         db.query(BranchFood, Food)
-        .join(Food, BranchFood.food_id == Food.id)
+        .join(
+            Food,
+            BranchFood.food_id == Food.id
+        )
         .filter(
             BranchFood.branch_id == branch_id,
             BranchFood.is_available.is_(True),
