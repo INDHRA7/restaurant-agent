@@ -23,6 +23,10 @@ class Order(Base):
             "total_amount >= 0",
             name="ck_orders_total_amount_nonnegative"
         ),
+        CheckConstraint(
+            "cancellation_penalty >= 0",
+            name="ck_orders_cancellation_penalty_nonnegative"
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -53,6 +57,11 @@ class Order(Base):
         nullable=False
     )
 
+    scheduled_pickup_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(10, 2),
         nullable=False,
@@ -60,7 +69,7 @@ class Order(Base):
     )
 
     status: Mapped[str] = mapped_column(
-        String(30),
+        String(40),
         nullable=False,
         default="PENDING_PAYMENT"
     )
@@ -69,6 +78,28 @@ class Order(Base):
         String(20),
         nullable=False,
         default="PENDING"
+    )
+
+    cancellation_penalty: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00")
+    )
+
+    cancellation_payment_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="NOT_REQUIRED"
+    )
+
+    cancellation_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
     )
 
     created_at: Mapped[datetime] = mapped_column(

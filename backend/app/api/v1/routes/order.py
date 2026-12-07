@@ -1,4 +1,5 @@
 
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,7 +24,9 @@ from backend.app.schemas.order import (
     OrderResponse,
     OrderItemResponse,
     DemoPaymentRequest,
-    DemoPaymentResponse
+    DemoPaymentResponse,
+    OrderCancellationPaymentRequest,
+    OrderCancellationResponse,
 )
 
 
@@ -31,6 +34,91 @@ router = APIRouter(
     prefix="/orders",
     tags=["Food Orders"]
 )
+
+CANCELLATION_WINDOW_MINUTES = 15
+CANCELLATION_PENALTY = Decimal("50.00")
+
+
+def normalize_datetime(value: datetime) -> datetime:
+    """Make database datetime values timezone-aware."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+
+    return value.astimezone(timezone.utc)
+
+
+def get_order_pickup_time(order: Order, db: Session) -> datetime:
+    if order.order_type == "FOOD_ONLY":
+        if order.scheduled_pickup_at is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Pickup time is missing for this legacy order"
+            )
+
+        return normalize_datetime(order.scheduled_pickup_at)
+
+    if order.order_type == "TABLE_PREORDER":
+        booking = db.query(Booking).filter(
+            Booking.id == order.booking_id
+        ).first()
+
+        if booking is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Linked booking not found"
+            )
+
+        return normalize_datetime(booking.starts_at)
+
+    raise HTTPException(
+        status_code=400,
+        detail="Unsupported order type"
+    )
+
+
+def restore_order_stock(order: Order, db: Session):
+    """Restore reserved stock once, inside the current transaction."""
+
+    items = db.query(OrderItem).filter(
+        OrderItem.order_id == order.id
+    ).all()
+
+    if not items:
+        return
+
+    food_ids = sorted({
+        item.branch_food_id
+        for item in items
+    })
+
+    branch_foods = db.query(BranchFood).filter(
+        BranchFood.id.in_(food_ids),
+        BranchFood.branch_id == order.branch_id
+    ).order_by(
+        BranchFood.id
+    ).with_for_update().all()
+
+    food_map = {
+        food.id: food
+        for food in branch_foods
+    }
+
+    if len(food_map) != len(food_ids):
+        raise HTTPException(
+            status_code=409,
+            detail="Unable to restore stock for this order"
+        )
+
+    for item in items:
+        branch_food = food_map.get(item.branch_food_id)
+
+        if branch_food is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Order food stock record not found"
+            )
+
+        branch_food.stock_quantity += item.quantity
 
 
 def build_order_response(order: Order, db: Session):
@@ -44,9 +132,14 @@ def build_order_response(order: Order, db: Session):
         branch_id=order.branch_id,
         booking_id=order.booking_id,
         order_type=order.order_type,
+        scheduled_pickup_at=order.scheduled_pickup_at,
         total_amount=order.total_amount,
         status=order.status,
         payment_status=order.payment_status,
+        cancellation_penalty=order.cancellation_penalty,
+        cancellation_payment_status=order.cancellation_payment_status,
+        cancellation_requested_at=order.cancellation_requested_at,
+        cancelled_at=order.cancelled_at,
         created_at=order.created_at,
         items=[
             OrderItemResponse(
@@ -101,6 +194,17 @@ def create_order(
         )
 
     try:
+        if order_data.order_type == "FOOD_ONLY":
+            pickup_time = order_data.scheduled_pickup_at
+
+            if pickup_time is None or normalize_datetime(
+                pickup_time
+            ) <= datetime.now(timezone.utc):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Pickup time must be in the future"
+                )
+
         branch = db.query(Branch).filter(
             Branch.id == order_data.branch_id,
             Branch.is_active.is_(True)
@@ -112,7 +216,6 @@ def create_order(
                 detail="Branch not found or inactive"
             )
 
-        # Validate table pre-order booking
         if order_data.order_type == "TABLE_PREORDER":
             booking = db.query(Booking).filter(
                 Booking.id == order_data.booking_id
@@ -146,7 +249,6 @@ def create_order(
             item.branch_food_id for item in order_data.items
         )
 
-        # Lock branch food rows to prevent concurrent stock deductions
         branch_foods = db.query(BranchFood).filter(
             BranchFood.id.in_(requested_ids),
             BranchFood.branch_id == order_data.branch_id
@@ -166,15 +268,19 @@ def create_order(
             Food.id.in_(food_ids)
         ).all()
 
-        food_map = {food.id: food for food in foods}
+        food_map = {
+            food.id: food
+            for food in foods
+        }
+
         branch_food_map = {
-            item.id: item for item in branch_foods
+            item.id: item
+            for item in branch_foods
         }
 
         total_amount = Decimal("0.00")
         order_items_data = []
 
-        # Validate all items before deducting stock
         for requested_item in order_data.items:
             branch_food = branch_food_map[
                 requested_item.branch_food_id
@@ -202,7 +308,6 @@ def create_order(
 
             unit_price = Decimal(str(branch_food.price))
             subtotal = unit_price * requested_item.quantity
-
             total_amount += subtotal
 
             order_items_data.append({
@@ -213,7 +318,6 @@ def create_order(
                 "subtotal": subtotal
             })
 
-        # Atomic stock deduction
         for item in order_data.items:
             result = db.execute(
                 update(BranchFood)
@@ -237,12 +341,12 @@ def create_order(
                     detail="Stock changed. Please retry your order"
                 )
 
-        # Create order
         new_order = Order(
             customer_id=current_user.id,
             branch_id=order_data.branch_id,
             booking_id=order_data.booking_id,
             order_type=order_data.order_type,
+            scheduled_pickup_at=order_data.scheduled_pickup_at,
             total_amount=total_amount,
             status="PENDING_PAYMENT",
             payment_status="PENDING"
@@ -251,7 +355,6 @@ def create_order(
         db.add(new_order)
         db.flush()
 
-        # Save price and food-name snapshots
         for item_data in order_items_data:
             db.add(
                 OrderItem(
@@ -319,28 +422,10 @@ def process_demo_payment(
         if payment_data.simulated_result == "SUCCESS":
             order.payment_status = "PAID"
             order.status = "CONFIRMED"
-
             message = "Demo payment successful. Order confirmed."
 
         else:
-            # Restore stock exactly once on terminal payment failure
-            items = db.query(OrderItem).filter(
-                OrderItem.order_id == order.id
-            ).all()
-
-            for item in items:
-                db.execute(
-                    update(BranchFood)
-                    .where(
-                        BranchFood.id == item.branch_food_id
-                    )
-                    .values(
-                        stock_quantity=(
-                            BranchFood.stock_quantity + item.quantity
-                        )
-                    )
-                    .execution_options(synchronize_session=False)
-                )
+            restore_order_stock(order, db)
 
             order.payment_status = "FAILED"
             order.status = "PAYMENT_FAILED"
@@ -367,6 +452,197 @@ def process_demo_payment(
         raise HTTPException(
             status_code=500,
             detail="Unable to process demo payment"
+        )
+
+
+@router.post(
+    "/{order_id}/cancel",
+    response_model=OrderCancellationResponse
+)
+def request_order_cancellation(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if current_user.role != "CUSTOMER":
+        raise HTTPException(
+            status_code=403,
+            detail="Only customers can cancel their food orders"
+        )
+
+    try:
+        order = db.query(Order).filter(
+            Order.id == order_id
+        ).with_for_update().first()
+
+        if order is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found"
+            )
+
+        if order.customer_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can cancel only your own orders"
+            )
+
+        if order.status in ["CANCELLED", "PAYMENT_FAILED"]:
+            raise HTTPException(
+                status_code=409,
+                detail="This order cannot be cancelled"
+            )
+
+        if order.status not in ["PENDING_PAYMENT", "CONFIRMED"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Order is not eligible for cancellation"
+            )
+
+        if order.cancellation_payment_status == "PENDING":
+            raise HTTPException(
+                status_code=409,
+                detail="Cancellation payment is already pending"
+            )
+
+        pickup_time = get_order_pickup_time(order, db)
+        now = datetime.now(timezone.utc)
+        cutoff_time = pickup_time - timedelta(
+            minutes=CANCELLATION_WINDOW_MINUTES
+        )
+
+        order.cancellation_requested_at = now
+
+        if order.status == "PENDING_PAYMENT" or now < cutoff_time:
+            restore_order_stock(order, db)
+
+            order.status = "CANCELLED"
+            order.cancellation_penalty = Decimal("0.00")
+            order.cancellation_payment_status = "NOT_REQUIRED"
+            order.cancelled_at = now
+
+            message = "Order cancelled successfully. No cancellation fee."
+
+        else:
+            order.cancellation_penalty = CANCELLATION_PENALTY
+            order.cancellation_payment_status = "PENDING"
+
+            message = (
+                "Cancellation is within the final 15 minutes. "
+                "Pay the ₹50 demo cancellation penalty to complete cancellation."
+            )
+
+        db.commit()
+        db.refresh(order)
+
+        return OrderCancellationResponse(
+            order_id=order.id,
+            status=order.status,
+            cancellation_penalty=order.cancellation_penalty,
+            cancellation_payment_status=order.cancellation_payment_status,
+            message=message
+        )
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to request order cancellation"
+        )
+
+
+@router.post(
+    "/{order_id}/cancel/demo-payment",
+    response_model=OrderCancellationResponse
+)
+def process_cancellation_payment(
+    order_id: int,
+    payment_data: OrderCancellationPaymentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if current_user.role != "CUSTOMER":
+        raise HTTPException(
+            status_code=403,
+            detail="Only customers can pay cancellation penalties"
+        )
+
+    try:
+        order = db.query(Order).filter(
+            Order.id == order_id
+        ).with_for_update().first()
+
+        if order is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found"
+            )
+
+        if order.customer_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can pay only for your own orders"
+            )
+
+        if order.status == "CANCELLED":
+            raise HTTPException(
+                status_code=409,
+                detail="Order is already cancelled"
+            )
+
+        if order.cancellation_payment_status not in [
+            "PENDING",
+            "FAILED"
+        ]:
+            raise HTTPException(
+                status_code=409,
+                detail="No cancellation payment is pending"
+            )
+
+        if payment_data.simulated_result == "FAILED":
+            order.cancellation_payment_status = "FAILED"
+
+            message = (
+                "Demo cancellation payment failed. "
+                "Order remains active. You can retry."
+            )
+
+        else:
+            restore_order_stock(order, db)
+
+            order.cancellation_payment_status = "PAID"
+            order.status = "CANCELLED"
+            order.cancelled_at = datetime.now(timezone.utc)
+
+            message = (
+                "Demo cancellation payment successful. "
+                "Order cancelled and reserved stock restored."
+            )
+
+        db.commit()
+        db.refresh(order)
+
+        return OrderCancellationResponse(
+            order_id=order.id,
+            status=order.status,
+            cancellation_penalty=order.cancellation_penalty,
+            cancellation_payment_status=order.cancellation_payment_status,
+            message=message
+        )
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process cancellation payment"
         )
 
 
