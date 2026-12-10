@@ -25,6 +25,13 @@ class Booking(Base):
         index=True
     )
 
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(36),
+        unique=True,
+        nullable=True,
+        index=True,
+    )
+
     customer_name: Mapped[str] = mapped_column(String(100))
     phone_number: Mapped[str] = mapped_column(String(10))
     guest_count: Mapped[int] = mapped_column(Integer)
